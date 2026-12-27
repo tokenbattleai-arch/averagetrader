@@ -1,0 +1,81 @@
+AVERAGE TRADER – zapnutie prihlásenia cez X
+
+1. supabase.com: vytvor účet a nový projekt.
+2. V projekte otvor SQL Editor a spusti:
+
+create table public.players (
+  id uuid primary key references auth.users on delete cascade,
+  name text,
+  seen jsonb not null default '[]'
+);
+alter table public.players enable row level security;
+create policy "own row" on public.players
+  for all to authenticated
+  using (auth.uid() = id) with check (auth.uid() = id);
+
+   Potom spusti aj toto (zapisovanie hier a odpovedí):
+
+grant select, insert, update on public.players to authenticated;
+
+create table public.plays (
+  id bigint generated always as identity primary key,
+  created_at timestamptz not null default now(),
+  device text not null,
+  lang text,
+  score int check (score between 0 and 200),
+  practice boolean,
+  answers jsonb check (pg_column_size(answers) < 4000)
+);
+alter table public.plays enable row level security;
+grant insert on public.plays to anon, authenticated;
+create policy "anyone can add" on public.plays
+  for insert to anon, authenticated with check (true);
+-- čítať môžeš iba ty v Supabase, hráči nie
+
+   A ešte toto (skutočné percentá, od 30 odpovedí na otázku):
+
+create or replace function public.answer_stats(qs text[])
+returns table(q text, a text, n bigint)
+language sql security definer set search_path = '' as $$
+  select t.q, t.a, count(*) from (
+    select distinct on (p.device, x->>'q') x->>'q' as q, lower(trim(x->>'a')) as a
+    from public.plays p, jsonb_array_elements(
+      case when jsonb_typeof(p.answers)='array' then p.answers else '[]'::jsonb end) x
+    where not p.practice and x->>'q' = any(qs)
+    order by p.device, x->>'q', p.created_at
+  ) t where t.a <> '' group by 1,2
+$$;
+grant execute on function public.answer_stats(text[]) to anon, authenticated;
+
+3. Supabase: Authentication > Providers > "X / Twitter (OAuth 2.0)". Skopíruj si Callback URL.
+4. developer.x.com: vytvor aplikáciu, zapni OAuth 2.0 (typ Web App), vlož Callback URL
+   a adresu svojho webu. Skopíruj Client ID a Client Secret. Over si aktuálne podmienky a ceny X.
+5. Client ID a Secret vlož do Supabase (krok 3) a providera zapni.
+   Client Secret NIKDY nedávaj do index.html.
+6. Nahraj index.html na hosting (napr. Netlify, Vercel alebo Cloudflare Pages).
+7. Supabase: Authentication > URL Configuration: Site URL a Redirect URL = adresa tvojho webu.
+8. V index.html dole doplň SUPABASE_URL a SUPABASE_KEY (publishable/anon key)
+   a súbor nahraj znova.
+9. Vyskúšaj: prihlás sa, zahraj hru, potom sa prihlás na druhom zariadení.
+
+Hráčom napíš na webe, čo ukladáš (X meno a videné otázky).
+
+ŠTATISTIKY (spúšťaj v SQL Editore)
+
+Počet hier a zariadení:
+select count(*) as hry, count(distinct device) as zariadenia from public.plays;
+
+Po dňoch:
+select created_at::date as den, count(*) as hry, count(distinct device) as zariadenia
+from public.plays group by 1 order by 1 desc;
+
+Odpovede na otázky (iba prvá denná hra, bez tréningu):
+select x->>'q' as otazka, lower(trim(x->>'a')) as odpoved, count(*) as pocet
+from public.plays, jsonb_array_elements(answers) x
+where not practice and x->>'a' <> ''
+group by 1,2 order by 1,3 desc;
+
+Zapisujú sa iba dohrané hry. Bez prihlásenia sa ukladá náhodné ID zariadenia,
+jazyk, skóre a odpovede. Napíš to hráčom na webe.
+
+SPUSTENIE: na hosting nahraj celý priečinok. Najprv pošli odkaz 10-20 ľuďom ako beta verziu.
